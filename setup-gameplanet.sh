@@ -1,3 +1,4 @@
+cat > /config/setup-gameplanet.sh <<'SETUPSCRIPT'
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
@@ -68,7 +69,7 @@ install_deps
 mkdir -p "$SCRIPTS_DIR" "$VM_DIR"
 
 # ---- vm.sh ----
-cat <<VMSCRIPT > "$SCRIPTS_DIR/vm.sh"
+cat > "$SCRIPTS_DIR/vm.sh" <<VMSCRIPT
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
@@ -161,17 +162,14 @@ prepare_vm() {
         mv "\$BASE_IMAGE.part" "\$BASE_IMAGE"
     fi
     if [[ ! -s "\$USER_DATA" ]]; then
-        cat <<'CLOUDINIT' > "\$USER_DATA"
+        cat > "\$USER_DATA" <<'CLOUDINIT'
 #cloud-config
 hostname: ${VM_HOSTNAME}
 manage_etc_hosts: true
 ssh_pwauth: true
 disable_root: false
 users:
-  - default
-  - name: root
-    lock_passwd: false
-    plain_text_passwd: '${ROOT_PASSWORD}'
+- default
 chpasswd:
   list: |
     ${VM_USERNAME}:${VM_USER_PASSWORD}
@@ -184,15 +182,15 @@ growpart:
 resize_rootfs: true
 package_update: true
 packages:
-  - openssh-server
+- openssh-server
 runcmd:
-  - [systemctl, enable, --now, ssh]
-  - [systemctl, enable, --now, serial-getty@ttyS0.service]
-  - [bash, -lc, "sed -i 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\\\"console=tty0 console=ttyS0,115200n8\\\"|' /etc/default/grub && update-grub"]
+- [systemctl, enable, --now, ssh]
+- [systemctl, enable, --now, serial-getty@ttyS0.service]
+- [bash, -lc, "sed -i 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\\\"console=tty0 console=ttyS0,115200n8\\\"|' /etc/default/grub && update-grub"]
 CLOUDINIT
     fi
     if [[ ! -s "\$META_DATA" ]]; then
-        cat <<'METADATA' > "\$META_DATA"
+        cat > "\$META_DATA" <<'METADATA'
 instance-id: iid-gameplanet-001
 local-hostname: ${VM_HOSTNAME}
 METADATA
@@ -224,34 +222,55 @@ METADATA
     say "VM files ready."
 }
 
+_run_qemu_direct() {
+    local cpu_opt machine_opt
+    if [[ "\$ACCEL" == "kvm" ]]; then
+        cpu_opt="host"
+        machine_opt="accel=kvm"
+    else
+        cpu_opt="max"
+        machine_opt="accel=tcg"
+    fi
+    cd "\$VM_DIR" && exec qemu-system-x86_64 \
+        -name "\$VM_NAME" \
+        -machine "\$machine_opt" \
+        -cpu "\$cpu_opt" \
+        -smp "\$VM_CPUS" \
+        -m "\$VM_RAM" \
+        -drive file="\$DISK",if=virtio,format=qcow2 \
+        -drive file="\$SEED",if=ide,media=cdrom,readonly=on \
+        -netdev user,id=net0 \
+        -device virtio-net-pci,netdev=net0 \
+        -display none \
+        -serial mon:stdio
+}
+
 _start_qemu_bg() {
     local cpu_opt machine_opt qemu_command
-    if [[ "\$ACCEL" == "kvm" ]]; then cpu_opt="host"; machine_opt="accel=kvm"; else cpu_opt="max"; machine_opt="accel=tcg"; fi
+    if [[ "\$ACCEL" == "kvm" ]]; then
+        cpu_opt="host"
+        machine_opt="accel=kvm"
+    else
+        cpu_opt="max"
+        machine_opt="accel=tcg"
+    fi
     printf -v qemu_command \
-        'cd %q; exec qemu-system-x86_64 -name %q -machine %q -cpu %q -smp %q -m %q -drive file=%q,if=virtio,format=qcow2 -drive file=%q,if=ide,media=cdrom,readonly=on -netdev user,id=net0 -device virtio-net-pci,netdev=net0 -display none -serial mon:stdio -D %q' \
+        'cd %q && exec qemu-system-x86_64 -name %q -machine %q -cpu %q -smp %q -m %q -drive file=%q,if=virtio,format=qcow2 -drive file=%q,if=ide,media=cdrom,readonly=on -netdev user,id=net0 -device virtio-net-pci,netdev=net0 -display none -serial mon:stdio' \
         "\$VM_DIR" "\$VM_NAME" "\$machine_opt" "\$cpu_opt" "\$VM_CPUS" "\$VM_RAM" \
-        "\$DISK" "\$SEED" "\$LOG"
-    tmux new-session -d -s "\$SESSION" "trap '' INT; \$qemu_command"
+        "\$DISK" "\$SEED"
+    tmux new-session -d -s "\$SESSION" "\$qemu_command"
 }
 
 start_vm() {
     check_deps
     check_accel
     if vm_running; then
-        say "VM already running. Attaching console..."
-        exec tmux attach-session -t "\$SESSION"
+        say "VM already running."
+        return 0
     fi
     prepare_vm
     say "Starting \$VM_NAME..."
-    _start_qemu_bg
-    sleep 8
-    if ! vm_running; then
-        say "QEMU did not stay running. Console:"
-        tmux capture-pane -pt "\$SESSION" -S -80 2>/dev/null || true
-        return 1
-    fi
-    say "VM started. Attaching console (detach: Ctrl+B then D)."
-    exec tmux attach-session -t "\$SESSION"
+    _run_qemu_direct
 }
 
 autostart_vm() {
@@ -270,7 +289,7 @@ console_vm() {
         say "VM is not running."
         return 1
     fi
-    tmux has-session -t "\$SESSION" 2>/dev/null || die "QEMU running but console missing."
+    tmux has-session -t "\$SESSION" 2>/dev/null || die "QEMU running without tmux session."
     exec tmux attach-session -t "\$SESSION"
 }
 
@@ -297,7 +316,7 @@ cp "$SCRIPTS_DIR/vm.sh" "$VM_SH"
 chmod +x "$VM_SH"
 
 # ---- vm-autostart.sh ----
-cat <<EOF > "$SCRIPTS_DIR/vm-autostart.sh"
+cat > "$SCRIPTS_DIR/vm-autostart.sh" <<EOF
 #!/usr/bin/env bash
 set -u
 VM_DIR="$VM_DIR"
@@ -333,7 +352,7 @@ for cmd in vmstart vmstop vmconsole vmstatus; do
         vmconsole) action=console ;;
         vmstatus)  action=status ;;
     esac
-    cat <<EOF > "$SCRIPTS_DIR/$cmd"
+    cat > "$SCRIPTS_DIR/$cmd" <<EOF
 #!/usr/bin/env bash
 exec bash $VM_SH $action "\$@"
 EOF
@@ -347,22 +366,22 @@ if [[ -d "$S6" ]]; then
     mkdir -p "$S6"/{sshd,vm-autostart}/{dependencies.d,} "$S6/user/contents.d"
 
     echo "longrun" > "$S6/sshd/type"
-    cat <<'SSDRUN_EOF' > "$S6/sshd/run"
+    cat > "$S6/sshd/run" <<'EOF'
 #!/command/with-contenv bash
 [[ -f /etc/ssh/ssh_host_ed25519_key ]] || ssh-keygen -A
 mkdir -p /etc/ssh/sshd_config.d /run/sshd
-cat <<'CONF' > /etc/ssh/sshd_config.d/00-enable-password.conf
+cat > /etc/ssh/sshd_config.d/00-enable-password.conf <<'CONF'
 PermitRootLogin yes
 PasswordAuthentication yes
 CONF
 exec /usr/sbin/sshd -D -e
-SSDRUN_EOF
+EOF
     chmod +x "$S6/sshd/run"
     touch "$S6/sshd/dependencies.d/base"
     touch "$S6/user/contents.d/sshd"
 
     echo "oneshot" > "$S6/vm-autostart/type"
-    cat <<EOF > "$S6/vm-autostart/up"
+    cat > "$S6/vm-autostart/up" <<EOF
 #!/command/with-contenv bash
 $VM_AUTOSTART_SH
 EOF
@@ -375,7 +394,7 @@ fi
 
 # ========== 5. sshd config + root password ==========
 mkdir -p /etc/ssh/sshd_config.d
-cat <<'CONF' > /etc/ssh/sshd_config.d/00-enable-password.conf
+cat > /etc/ssh/sshd_config.d/00-enable-password.conf <<'CONF'
 PermitRootLogin yes
 PasswordAuthentication yes
 CONF
@@ -403,3 +422,7 @@ echo "────────────────────────�
 echo "Commands:  vmstart | vmstop | vmconsole | vmstatus"
 echo "Restart the container to activate all s6 services."
 echo "──────────────────────────────────────────"
+SETUPSCRIPT
+
+chmod 600 /config/setup-gameplanet.sh
+echo "Saved to /config/setup-gameplanet.sh (chmod 600)"
